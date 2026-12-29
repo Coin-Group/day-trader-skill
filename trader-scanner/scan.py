@@ -76,7 +76,7 @@ import os
 import re
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 import urllib.error
 import urllib.request
 
@@ -288,50 +288,78 @@ def chart_path(sym: str, rng: str, interval: str):
 
 # ---------------------------------------------------------------- parsing
 
-def series_from_result(res):
-    """A Yahoo chart result (v8 or one spark response) -> plain lists."""
-    q = ((res.get("indicators") or {}).get("quote") or [{}])[0] or {}
-    t = res.get("timestamp") or []
-    n = len(t)
+ChartValue = int | float | None
 
-    def col(k):
-        v = q.get(k)
+
+class YahooIndicators(TypedDict, total=False):
+    quote: list[dict[str, Any]]
+
+
+class YahooChartResult(TypedDict, total=False):
+    indicators: YahooIndicators
+    timestamp: list[int]
+    meta: dict[str, Any]
+
+
+class ChartSeries(TypedDict):
+    t: list[int]
+    c: list[ChartValue]
+    o: list[ChartValue] | None
+    h: list[ChartValue] | None
+    l: list[ChartValue] | None
+    v: list[ChartValue] | None
+    meta: dict[str, Any]
+
+
+def series_from_result(res: YahooChartResult) -> ChartSeries:
+    """A Yahoo chart result (v8 or one spark response) -> plain lists."""
+    q: dict[str, Any] = ((res.get("indicators") or {}).get("quote") or [{}])[0] or {}
+    t: list[int] = res.get("timestamp") or []
+    n: int = len(t)
+
+    def col(k: str) -> list[ChartValue] | None:
+        v: Any = q.get(k)
         return list(v) + [None] * (n - len(v)) if isinstance(v, list) else None
     return {"t": list(t), "c": col("close") or [None] * n, "o": col("open"), "h": col("high"),
             "l": col("low"), "v": col("volume"), "meta": res.get("meta") or {}}
 
 
-def parse_spark(text_or_doc: dict[str, Any] | str, wanted=None):
+def parse_spark(
+    text_or_doc: dict[str, Any] | str,
+    wanted: dict[str, str] | None = None,
+) -> dict[str, ChartSeries]:
     """Spark JSON -> {SYM: series}. Symbols Yahoo does not know are simply missing
     from the answer. `wanted` maps Yahoo symbols back to ours (BRK-B -> BRK.B)."""
-    doc = json.loads(text_or_doc) if isinstance(text_or_doc, str) else text_or_doc
-    sp = (doc or {}).get("spark") if isinstance(doc, dict) else None
+    doc: Any = json.loads(text_or_doc) if isinstance(text_or_doc, str) else text_or_doc
+    sp: Any = (doc or {}).get("spark") if isinstance(doc, dict) else None
     if not isinstance(sp, dict):
         raise ScanError("Yahoo's spark answer is not the shape this tool knows")
-    err = sp.get("error")
-    out = {}
-    for item in sp.get("result") or []:
-        resp = item.get("response") or []
+    err: Any = sp.get("error")
+    out: dict[str, ChartSeries] = {}
+    results: list[dict[str, Any]] = sp.get("result") or []
+    for item in results:
+        resp: list[dict[str, Any]] = item.get("response") or []
         if not resp:
             continue
-        ysym = item.get("symbol") or (resp[0].get("meta") or {}).get("symbol") or ""
-        sym = (wanted or {}).get(ysym.upper(), ysym.upper().replace("-", "."))
+        meta: dict[str, Any] = resp[0].get("meta") or {}
+        ysym: str = item.get("symbol") or meta.get("symbol") or ""
+        sym: str = (wanted or {}).get(ysym.upper(), ysym.upper().replace("-", "."))
         out[sym] = series_from_result(resp[0])
     if err and not out:
         raise ScanError("Yahoo spark: %s" % (err.get("description") or err.get("code") or err))
     return out
 
 
-def parse_chart(text_or_doc, sym=""):
+def parse_chart(text_or_doc: dict[str, Any] | str, sym: str = "") -> ChartSeries:
     """v8 chart JSON -> series. Raises ScanError for Yahoo's 'no data' answers."""
     try:
-        doc = json.loads(text_or_doc) if isinstance(text_or_doc, str) else text_or_doc
-        chart = doc["chart"]
+        doc: Any = json.loads(text_or_doc) if isinstance(text_or_doc, str) else text_or_doc
+        chart: dict[str, Any] = doc["chart"]
     except (ValueError, KeyError, TypeError):
         raise ScanError("Yahoo returned something unexpected for %s" % sym)
-    res = chart.get("result")
+    res: list[YahooChartResult] | None = chart.get("result")
     if not res:
-        err = chart.get("error") or {}
+        err: dict[str, Any] = chart.get("error") or {}
         raise ScanError("no data for %s: %s" % (sym, err.get("description", "unknown ticker")))
     return series_from_result(res[0])
 
@@ -451,7 +479,7 @@ def classify(row):
     return "keep"
 
 
-def parse_symdir(text):
+def parse_symdir(text: str) -> tuple[list[dict[str, str]], str | None]:
     """Nasdaq Trader pipe file -> (rows, file_created). The last line is 'File Creation Time: ...'."""
     lines = [ln for ln in text.replace("\r", "").split("\n") if ln.strip()]
     if not lines or "|" not in lines[0]:
@@ -459,7 +487,8 @@ def parse_symdir(text):
     hdr = [h.strip() for h in lines[0].split("|")]
     if "Security Name" not in hdr or not ({"Symbol", "ACT Symbol"} & set(hdr)):
         raise ScanError("not a Nasdaq Trader symbol directory (header %s)" % lines[0][:60])
-    rows, created = [], None
+    rows: list[dict[str, str]] = []
+    created: str | None = None
     for ln in lines[1:]:
         if ln.startswith("File Creation Time"):
             m = re.search(r"(\d{2})(\d{2})(\d{4})(\d{2}):(\d{2})", ln)
@@ -470,9 +499,11 @@ def parse_symdir(text):
     return rows, created
 
 
-def build_universe(texts):
+def build_universe(texts: dict[str, str]) -> tuple[list[tuple[str, str]], dict[str, int], str | None]:
     """{filename: text} -> (kept [(SYM, name)], counts, created)."""
-    kept, counts, created = {}, {}, None
+    kept: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    created: str | None = None
     for fname in NASDAQ_FILES:
         if fname not in texts:
             raise ScanError("missing %s" % fname)
@@ -490,7 +521,7 @@ def build_universe(texts):
 
 # ---------------------------------------------------------------- daily setups
 
-def rsi(closes, n=14):
+def rsi(closes: list[float], n: int=14) -> float | None:
     """Wilder's RSI on closes (the same math as the reel's refs/scan.py)."""
     if len(closes) < n + 1:
         return None
@@ -503,7 +534,7 @@ def rsi(closes, n=14):
     return 100 - 100 / (1 + ag / al) if al else 100.0
 
 
-def daily_closes(series: dict[str, list[str]], now_utc: datetime.datetime):
+def daily_closes(series: dict[str, list[str]], now_utc: datetime.datetime) -> list[tuple[datetime.date, float]]:
     """[(date, close)] of COMPLETE daily bars: null closes dropped, today's bar dropped
     until the session closes, anything dated after the clock dropped."""
     now = to_eastern(now_utc)
@@ -616,7 +647,7 @@ def session_bars(series: dict[str, list[str]], day: datetime.date, cutoff: datet
     return [out[k] for k in sorted(out)]
 
 
-def usable(bars, day, cutoff, n_range):
+def usable(bars: list[dict[str, float]], day: datetime.date, cutoff: datetime.datetime, n_range: int):
     """Every slot from 9:30 to the cutoff is there, and at least the range."""
     want = int((cutoff - slot(day, 0)).total_seconds() // (BAR_MIN * 60))
     s = session(day)
@@ -628,14 +659,14 @@ def usable(bars, day, cutoff, n_range):
     return all(b["start"] == slot(day, k) for k, b in enumerate(bars))
 
 
-def orb_candidate(bars, n_range):
+def orb_candidate(bars: list[dict[str, float]], n_range: int) -> bool:
     """Stage 1, closes only: some completed bar after the range closed at or above
     the highest close of the range. Necessary for a breakout (range high >= any range close)."""
     top = max(b["c"] for b in bars[:n_range])
     return any(b["c"] >= top for b in bars[n_range:])
 
 
-def orb_hit(bars, n_range):
+def orb_hit(bars: list[dict[str, float]], n_range: int) -> dict[str, Any] | None:
     """Stage 2, real highs and lows: the first completed bar to CLOSE above the range high."""
     rng = bars[:n_range]
     if any(b["h"] is None or b["l"] is None for b in rng):
@@ -653,7 +684,7 @@ def orb_hit(bars, n_range):
     return None
 
 
-def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
+def orb_window(now_utc: datetime.datetime, at: datetime.time | None, or_minutes: int, until: datetime.time | None, explicit_day: datetime.date | None = None):
     """-> (day, cutoff naive ET) or raise ScanError with the plain message."""
     now = to_eastern(now_utc)
     day = explicit_day or now.date()
@@ -692,8 +723,15 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
     return day, cutoff
 
 
-def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume=0, confirm=None,
-             max_confirm=None):
+def scan_orb(stage1: dict[str, list[dict[str, float]]], 
+             symbols: list[str], 
+             day: datetime.date, 
+             cutoff: datetime.datetime, 
+             or_minutes: int, 
+             min_price: float = 0.0, 
+             min_volume: int = 0, 
+             confirm: Any | None = None,
+             max_confirm: int | None = None):
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.

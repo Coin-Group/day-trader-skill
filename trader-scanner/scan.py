@@ -76,6 +76,7 @@ import os
 import re
 import sys
 import time
+from typing import Any, Optional
 import urllib.error
 import urllib.request
 
@@ -141,13 +142,13 @@ class ScanError(Exception):
 
 # ---------------------------------------------------------------- time
 
-def _nth_sunday(year, month, n):
+def _nth_sunday(year: int, month: int, n: int):
     d = datetime.date(year, month, 1)
     d += datetime.timedelta(days=(6 - d.weekday()) % 7)
     return d + datetime.timedelta(weeks=n - 1)
 
 
-def eastern_offset(utc):
+def eastern_offset(utc: datetime.datetime):
     """Hours from UTC for New York: -4 in daylight time, -5 otherwise.
     DST runs from 2:00 a.m. on the second Sunday of March to 2:00 a.m. on the
     first Sunday of November (US rule since 2007)."""
@@ -158,11 +159,11 @@ def eastern_offset(utc):
     return -4 if start <= naive < end else -5
 
 
-def to_eastern(utc):
+def to_eastern(utc: datetime.datetime):
     return utc.replace(tzinfo=None) + datetime.timedelta(hours=eastern_offset(utc))
 
 
-def eastern_to_utc(local):
+def eastern_to_utc(local: datetime.datetime):
     for off in (-4, -5):
         utc = local - datetime.timedelta(hours=off)
         if eastern_offset(utc) == off:
@@ -170,12 +171,12 @@ def eastern_to_utc(local):
     return local + datetime.timedelta(hours=5)
 
 
-def ts_to_eastern(ts):
+def ts_to_eastern(ts: float):
     """Unix seconds -> naive New York time. Never uses the machine's time zone."""
     return to_eastern(datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(ts)))
 
 
-def parse_now(text):
+def parse_now(text: str | None) -> datetime.datetime:
     """ISO time -> naive UTC. A time without an offset is taken as New York time."""
     if not text:
         return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
@@ -189,14 +190,14 @@ def parse_now(text):
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
-def parse_hhmm(text, flag="--at"):
+def parse_hhmm(text: str | None, flag: str = "--at") -> datetime.time:
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", text or "")
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
         raise ScanError("%s wants a New York time like 10:15" % flag)
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
-def trading_day(d):
+def trading_day(d: datetime.date):
     """(is_trading_day, reason). Weekends and the NYSE holiday list."""
     if d.weekday() >= 5:
         return False, "weekend"
@@ -206,7 +207,7 @@ def trading_day(d):
     return True, ""
 
 
-def session(d):
+def session(d: datetime.date):
     """(open_time, close_time) in New York time, or None if closed all day."""
     ok, _ = trading_day(d)
     if not ok:
@@ -214,25 +215,25 @@ def session(d):
     return OPEN, (EARLY if d.isoformat() in NYSE_EARLY_CLOSE else CLOSE)
 
 
-def clock_label(t):
+def clock_label(t: datetime.time | datetime.datetime):
     """datetime or time -> '10:15 AM'."""
     h = t.hour % 12 or 12
     return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
 
 
-def day_label(d):
+def day_label(d: datetime.date):
     return "%s %s" % (d.strftime("%a"), d.isoformat())
 
 
 # ---------------------------------------------------------------- network
 
-def http_get(url, timeout=20):
+def http_get(url: str, timeout: int = 20):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
-def yahoo_get(path):
+def yahoo_get(path: str):
     """GET a Yahoo Finance path. query2 first, query1 on a 429 or 5xx, and one
     more round after BACKOFF seconds if a 429 was seen. 4xx other than 429 is final."""
     last = "no answer"
@@ -267,16 +268,21 @@ def yahoo_get(path):
     raise ScanError("Yahoo answered %s for %s" % (last, path.split("?")[0]))
 
 
-def to_yahoo(sym):
+def to_yahoo(sym: str):
     return sym.upper().replace(".", "-")
 
 
-def spark_path(symbols, rng, interval):
+def spark_path(symbols: list[str], rng: str, interval: str):
+    """Yahoo's spark endpoint, 20 symbols max. Symbols are upper-case, with a dash instead of a dot (BRK-B).
+    symbols: list of symbols,
+    rng: range (1d, 5d, 3mo, 6mo, 1y, 2y, 5y, ytd, max),
+    interval: (1m, 2m, 5m, 15m, 30m, 60m, 90m, 1d, 5d, 1wk, 1mo, 3mo)
+    """
     return "/v7/finance/spark?symbols=%s&range=%s&interval=%s" % (
         ",".join(to_yahoo(s) for s in symbols), rng, interval)
 
 
-def chart_path(sym, rng, interval):
+def chart_path(sym: str, rng: str, interval: str):
     return "/v8/finance/chart/%s?range=%s&interval=%s" % (to_yahoo(sym), rng, interval)
 
 
@@ -295,7 +301,7 @@ def series_from_result(res):
             "l": col("low"), "v": col("volume"), "meta": res.get("meta") or {}}
 
 
-def parse_spark(text_or_doc, wanted=None):
+def parse_spark(text_or_doc: dict[str, Any] | str, wanted=None):
     """Spark JSON -> {SYM: series}. Symbols Yahoo does not know are simply missing
     from the answer. `wanted` maps Yahoo symbols back to ours (BRK-B -> BRK.B)."""
     doc = json.loads(text_or_doc) if isinstance(text_or_doc, str) else text_or_doc
@@ -330,7 +336,7 @@ def parse_chart(text_or_doc, sym=""):
     return series_from_result(res[0])
 
 
-def _read_maybe_gz(path):
+def _read_maybe_gz(path: str):
     if path.endswith(".gz"):
         with gzip.open(path, "rt", encoding="utf-8") as fh:
             return fh.read()
@@ -338,14 +344,14 @@ def _read_maybe_gz(path):
         return fh.read()
 
 
-def _stem(name):
+def _stem(name: str):
     for ext in (".json.gz", ".json"):
         if name.endswith(ext):
             return name[:-len(ext)]
     return name
 
 
-def _absorb(doc, name_hint, data, errors):
+def _absorb(doc: dict[str, Any] | str, name_hint: str, data: dict[str, Any], errors: dict[str, str]):
     """One parsed offline JSON doc -> data / errors."""
     if isinstance(doc, dict) and "spark" in doc:
         data.update(parse_spark(doc))
@@ -368,9 +374,11 @@ def _absorb(doc, name_hint, data, errors):
         raise ScanError("offline file %s is not a spark answer, a v8 chart or a bundle" % name_hint)
 
 
-def load_offline(path):
+def load_offline(path: str) -> tuple[dict[str, Any], dict[str, str]]:
     """A folder of <T>.json(.gz) files or one file -> ({SYM: series}, {SYM: error})."""
-    data, errors = {}, {}
+    data: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    doc: dict[str, Any] | str
     if os.path.isdir(path):
         names = sorted(f for f in os.listdir(path) if f.endswith((".json", ".json.gz")))
         if not names:
@@ -495,7 +503,7 @@ def rsi(closes, n=14):
     return 100 - 100 / (1 + ag / al) if al else 100.0
 
 
-def daily_closes(series, now_utc):
+def daily_closes(series: dict[str, list[str]], now_utc: datetime.datetime):
     """[(date, close)] of COMPLETE daily bars: null closes dropped, today's bar dropped
     until the session closes, anything dated after the clock dropped."""
     now = to_eastern(now_utc)
@@ -513,7 +521,7 @@ def daily_closes(series, now_utc):
     return sorted(out.items())
 
 
-def find_setups(closes):
+def find_setups(closes: list[float]) -> tuple[list[str], dict[str, float]]:
     """closes (oldest first, >= 30) -> (setup keys, numbers)."""
     c = closes
     last = c[-1]
@@ -524,7 +532,7 @@ def find_setups(closes):
     rng5 = (max(c[-5:]) - min(c[-5:])) / last
     r = rsi(c)
     r_prev = rsi(c[:-1])
-    tags = []
+    tags: list[str] = []
     if last > hi20:
         tags.append("breakout_20d")
     if run > 0.10 and rng5 < 0.05:
@@ -539,10 +547,11 @@ def find_setups(closes):
                   "run_pct": run * 100, "range5_pct": rng5 * 100}
 
 
-def scan_daily(data, symbols, now_utc, min_price, min_volume):
+def scan_daily(data: dict[str, Any], symbols: list[str], now_utc: datetime.datetime, min_price: float, min_volume: int):
     """Pure. data = {SYM: series}. Returns (hits, counts, last_date)."""
-    hits, dates = [], {}
-    counts = {"requested": len(symbols), "fetched": 0, "illiquid": 0, "short": 0, "scanned": 0}
+    hits: list[dict[str, Any]] = []
+    dates: dict[datetime.date, int] = {}
+    counts: dict[str, int] = {"requested": len(symbols), "fetched": 0, "illiquid": 0, "short": 0, "scanned": 0}
     for sym in symbols:
         s = data.get(sym)
         if not s:
@@ -577,11 +586,11 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
 
 # ---------------------------------------------------------------- opening-range breakout
 
-def slot(day, k):
+def slot(day: datetime.date, k: int):
     return datetime.datetime.combine(day, OPEN) + datetime.timedelta(minutes=BAR_MIN * k)
 
 
-def session_bars(series, day, cutoff):
+def session_bars(series: dict[str, list[str]], day: datetime.date, cutoff: datetime.datetime):
     """5-minute bars of `day` that are complete at `cutoff` (naive New York time),
     on the grid, with a close. Sorted, one per slot."""
     s = session(day)
@@ -739,14 +748,15 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
 
 # ---------------------------------------------------------------- fetching
 
-def progress(a, msg):
+def progress(a: argparse.Namespace, msg:str):
     if not getattr(a, "json", False) and not getattr(a, "quiet", False):
         print(msg, file=sys.stderr)
 
 
-def fetch_spark(symbols, rng, interval, pause, a=None):
+def fetch_spark(symbols: list[str], rng: str, interval: str, pause: Optional[float], a: Optional[argparse.Namespace]=None):
     """Batches of 20. -> ({SYM: series}, {SYM: error})."""
-    data, failed = {}, {}
+    data: dict[str, Any] = {}
+    failed: dict[str, str] = {}
     batches = [symbols[i:i + SPARK_MAX] for i in range(0, len(symbols), SPARK_MAX)]
     for k, batch in enumerate(batches):
         if k and pause:
@@ -768,7 +778,7 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
     return data, failed
 
 
-def read_symbols(a, offline_syms=None):
+def read_symbols(a: argparse.Namespace, offline_syms: Optional[list[str]]=None) -> list[str]:
     if a.symbols:
         syms = [s for s in re.split(r"[,\s]+", a.symbols.upper()) if s]
     elif a.watchlist:
@@ -780,7 +790,7 @@ def read_symbols(a, offline_syms=None):
         if not os.path.exists(path):
             raise ScanError("no %s yet: run `scan.py universe` first, or pass --symbols" % path)
         syms = symbols_from_file(path)
-    out = []
+    out: list[str] = []
     for s in syms:
         if s not in out:
             out.append(s)
@@ -791,7 +801,7 @@ def read_symbols(a, offline_syms=None):
     return out
 
 
-def symbols_from_file(path):
+def symbols_from_file(path: str):
     if not os.path.exists(path):
         raise ScanError("no file at %s" % path)
     with open(path, encoding="utf-8") as fh:
@@ -803,7 +813,7 @@ def symbols_from_file(path):
             raise ScanError("%s is not valid JSON: %s" % (path, e))
         items = doc.get("hits", []) if isinstance(doc, dict) else doc
         return [str(x.get("symbol") if isinstance(x, dict) else x).upper() for x in items if x]
-    out = []
+    out: list[str] = []
     for ln in text.splitlines():
         ln = ln.strip()
         if ln and not ln.startswith("#"):
@@ -811,7 +821,7 @@ def symbols_from_file(path):
     return out
 
 
-def read_config(path):
+def read_config(path: str) -> dict[str, Any]:
     if not path or not os.path.exists(path):
         return {}
     try:
@@ -822,7 +832,7 @@ def read_config(path):
     return cfg if isinstance(cfg, dict) else {}
 
 
-def write_json(path, doc):
+def write_json(path: str, doc: dict[str, Any]):
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
@@ -831,13 +841,13 @@ def write_json(path, doc):
         fh.write("\n")
 
 
-def money(x):
+def money(x: float) -> str:
     return "${:,.2f}".format(x)
 
 
 # ---------------------------------------------------------------- commands
 
-def cmd_universe(a):
+def cmd_universe(a: argparse.Namespace) -> int:
     t0 = time.time()
     texts = {}
     for k, fname in enumerate(NASDAQ_FILES):
@@ -880,7 +890,7 @@ def cmd_universe(a):
     return 0 if kept else 1
 
 
-def cmd_daily(a):
+def cmd_daily(a: argparse.Namespace) -> int:
     t0 = time.time()
     now = parse_now(a.now)
     offline_syms = None
@@ -895,7 +905,7 @@ def cmd_daily(a):
     hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume)
     nfailed = len(symbols) - counts["fetched"]
     as_of = ("%s close" % last_date.isoformat()) if last_date else None
-    doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
+    doc: dict[str, Any] = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
            "source": "yahoo", "filters": {"min_price": a.min_price, "min_volume": a.min_volume},
            "note": NOTE, "hits": hits}
@@ -934,12 +944,12 @@ def cmd_daily(a):
     return 0 if hits else 1
 
 
-def _n(x):
+def _n(x: float) -> str:
     x = float(x)
     return str(int(x)) if x == int(x) else "%.2f" % x
 
 
-def cmd_orb(a):
+def cmd_orb(a: argparse.Namespace) -> int:
     t0 = time.time()
     now = parse_now(a.now)
     at = parse_hhmm(a.at) if a.at else None
@@ -1023,11 +1033,11 @@ def cmd_orb(a):
     return 0 if hits else 1
 
 
-def _p(x):
+def _p(x: float) -> str:
     return "{:,.2f}".format(x)
 
 
-def main(argv=None):
+def main(argv: list[str] | None =None) -> int:
     ap = argparse.ArgumentParser(description="Chart Scanner (trader-scanner): daily setups and opening-range breakouts.")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -1038,7 +1048,7 @@ def main(argv=None):
     p.add_argument("--pause", type=float, default=PAUSE)
     p.add_argument("--json", action="store_true")
 
-    def common(p, min_price, min_volume):
+    def common(p:argparse.ArgumentParser, min_price: float, min_volume: int):
         g = p.add_mutually_exclusive_group()
         g.add_argument("--symbols", help="comma-separated tickers instead of the universe")
         g.add_argument("--watchlist", metavar="FILE", help="a watchlist.json (hits) or a text file of tickers")

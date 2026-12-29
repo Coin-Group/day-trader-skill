@@ -7,9 +7,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
 
 
-def load(folder, name):
+def load(folder: str, name: str):
     path = os.path.join(ROOT, folder, name + ".py")
     spec = importlib.util.spec_from_file_location("trader_" + name, path)
+    if spec is None:
+        raise ImportError(f"Cannot load module {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
